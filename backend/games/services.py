@@ -241,3 +241,16 @@ from .capture_services import (
     get_eligible_territories,
     get_selection_status,
 )
+
+# Re-export Battle Operations & Exceptions for M08
+from .battle_services import (
+    BattleServiceError,
+    DefenderMismatchError,
+    InvalidAnswerOptionError,
+    MapNotFullyConqueredError,
+    TargetOwnershipMismatchError,
+    TargetTerritoryNotEligibleError,
+    create_battle_round,
+    get_eligible_attack_targets,
+    submit_choice_answer,
+)

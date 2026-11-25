@@ -122,9 +122,9 @@ class TerritoryCaptureInline(admin.TabularInline):
 
 @admin.register(Round)
 class RoundAdmin(admin.ModelAdmin):
-    list_display = ("id", "game", "number", "status", "round_type", "winner", "started_at", "completed_at")
+    list_display = ("id", "game", "number", "status", "round_type", "attacker", "defender", "target_territory", "winner", "started_at", "completed_at")
     list_filter = ("status", "round_type", "question_type")
-    search_fields = ("game__id", "winner__user__username")
+    search_fields = ("game__id", "winner__user__username", "attacker__user__username", "defender__user__username")
     inlines = [RoundQuestionInline, RoundAnswerInline, RoundRankingInline, TerritorySelectionRightInline, TerritoryCaptureInline]
 
 

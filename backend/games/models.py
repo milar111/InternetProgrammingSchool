@@ -215,8 +215,12 @@ class Round(models.Model):
     QUESTION_TYPE_CHOICES = QUESTION_TYPE_CHOICES
 
     CITY_CAPTURE = "city_capture"
+    BATTLE = "battle"
+    CAPITAL_ATTACK = "capital_attack"
     ROUND_TYPE_CHOICES = [
         (CITY_CAPTURE, "City Capture"),
+        (BATTLE, "Battle"),
+        (CAPITAL_ATTACK, "Capital Attack"),
     ]
 
     game = models.ForeignKey(
@@ -254,6 +258,27 @@ class Round(models.Model):
         on_delete=models.PROTECT,
         related_name="rounds",
     )
+    target_territory = models.ForeignKey(
+        "games.Territory",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="battles",
+    )
+    attacker = models.ForeignKey(
+        GamePlayer,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="attacked_rounds",
+    )
+    defender = models.ForeignKey(
+        GamePlayer,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="defended_rounds",
+    )
     winner = models.ForeignKey(
         GamePlayer,
         null=True,
@@ -280,16 +305,29 @@ class Round(models.Model):
 
     def clean(self):
         super().clean()
-        if self.question_type == CHOICE:
-            if not self.choice_question_id:
-                raise ValidationError("Choice round must have a choice question.")
-            if self.numeric_question_id:
-                raise ValidationError("Choice round cannot have a numeric question.")
-        elif self.question_type == NUMERIC:
-            if not self.numeric_question_id:
-                raise ValidationError("Numeric round must have a numeric question.")
-            if self.choice_question_id:
-                raise ValidationError("Numeric round cannot have a choice question.")
+        if self.round_type == self.CITY_CAPTURE:
+            if self.question_type == CHOICE:
+                if not self.choice_question_id:
+                    raise ValidationError("Choice round must have a choice question.")
+                if self.numeric_question_id:
+                    raise ValidationError("Choice round cannot have a numeric question.")
+            elif self.question_type == NUMERIC:
+                if not self.numeric_question_id:
+                    raise ValidationError("Numeric round must have a numeric question.")
+                if self.choice_question_id:
+                    raise ValidationError("Numeric round cannot have a choice question.")
+        elif self.round_type in (self.BATTLE, self.CAPITAL_ATTACK):
+            if not self.target_territory_id:
+                raise ValidationError("Battle round must specify a target territory.")
+            if not self.attacker_id or not self.defender_id:
+                raise ValidationError("Battle round must specify both attacker and defender.")
+            if self.attacker_id == self.defender_id:
+                raise ValidationError("Attacker and defender cannot be the same player.")
+            if self.game_id:
+                if self.attacker.game_id != self.game_id or self.defender.game_id != self.game_id:
+                    raise ValidationError("Attacker and defender must belong to the round's game.")
+                if self.target_territory.game_id != self.game_id:
+                    raise ValidationError("Target territory must belong to the round's game.")
 
         if self.winner_id and self.game_id:
             if self.winner.game_id != self.game_id:
@@ -331,11 +369,39 @@ class RoundQuestion(models.Model):
     )
     question = models.ForeignKey(
         "questions.NumericQuestion",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="legacy_round_questions",
+    )
+    numeric_question = models.ForeignKey(
+        "questions.NumericQuestion",
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="round_questions",
     )
+    choice_question = models.ForeignKey(
+        "questions.ChoiceQuestion",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="choice_round_questions",
+    )
+    question_type = models.CharField(
+        max_length=20,
+        choices=[(CHOICE, "Choice"), (NUMERIC, "Numeric")],
+        default=NUMERIC,
+    )
     question_text = models.TextField()
-    correct_answer = models.IntegerField()
+    correct_answer = models.IntegerField(null=True, blank=True)
+    correct_option = models.ForeignKey(
+        "questions.AnswerOption",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+    )
     order = models.PositiveSmallIntegerField(default=1)
     status = models.CharField(
         max_length=20,
@@ -368,9 +434,26 @@ class RoundQuestion(models.Model):
         super().clean()
         if self.order < 1 or self.order > 3:
             raise ValidationError("Question order must be between 1 and 3.")
+        if self.question_type == CHOICE:
+            if not self.choice_question_id:
+                raise ValidationError("Choice question step must reference a ChoiceQuestion.")
+            if self.numeric_question_id or self.question_id:
+                raise ValidationError("Choice question step cannot reference a NumericQuestion.")
+        elif self.question_type == NUMERIC:
+            if not self.numeric_question_id and not self.question_id:
+                raise ValidationError("Numeric question step must reference a NumericQuestion.")
+            if self.choice_question_id:
+                raise ValidationError("Numeric question step cannot reference a ChoiceQuestion.")
         if self.status == self.ACTIVE:
             if not self.started_at or not self.deadline:
                 raise ValidationError("Active question must have started_at and deadline.")
+
+    def save(self, *args, **kwargs):
+        if self.numeric_question_id and not self.question_id:
+            self.question = self.numeric_question
+        elif self.question_id and not self.numeric_question_id:
+            self.numeric_question = self.question
+        super().save(*args, **kwargs)
 
 
 class RoundAnswer(models.Model):
@@ -434,7 +517,18 @@ class RoundAnswer(models.Model):
         if self.selected_option_id and self.numeric_value is not None:
             raise ValidationError("Answer cannot have both a selected option and a numeric value.")
 
-        if self.round_id:
+        if self.round_question_id:
+            q_type = self.round_question.question_type
+            if q_type == CHOICE:
+                if self.numeric_value is not None:
+                    raise ValidationError("Numeric value cannot be submitted for a choice question.")
+                if self.selected_option_id and self.round_question.choice_question_id:
+                    if self.selected_option.question_id != self.round_question.choice_question_id:
+                        raise ValidationError("Selected option must belong to the question's choice question.")
+            elif q_type == NUMERIC:
+                if self.selected_option_id:
+                    raise ValidationError("Selected option cannot be submitted for a numeric question.")
+        elif self.round_id:
             if self.round.question_type == CHOICE:
                 if self.numeric_value is not None:
                     raise ValidationError("Numeric value cannot be submitted for a choice question round.")
